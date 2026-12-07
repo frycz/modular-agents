@@ -1,166 +1,18 @@
 # modular-agents
 
-A modular architecture for LLM agents: technology-agnostic building blocks with defined interfaces, and a reference implementation in Python.
+A Python implementation of the architecture described in the article [Modular Agent Architecture](https://frycz.github.io/blog/modular-agent/): an LLM agent built from a model, a harness and tools, each a separate building block behind its own small interface.
 
-An agent is a model run in a loop. The model reads the conversation so far and decides the next step: answer, or ask for a tool to be used. The harness runs the loop: it sends the conversation to the model, executes the requested tools, adds the results to the conversation and asks the model again. Everything around this loop, such as how much an agent may spend, what it is allowed to do, what the model sees and what gets saved, is a separate building block behind its own interface.
+A new agent is made by replacing, adding or removing blocks. Swapping a hosted model for a local one, giving an agent a new tool or putting a permission check in front of its tools is each a change to one block, with the rest of the agent untouched. One agent can also be a tool of another, so agents compose into trees.
 
-A new agent is made by replacing, adding or removing building blocks. Swapping a hosted model for a local one, giving an agent a new tool or putting a permission check in front of its tools is each a change to one block, with the rest of the agent untouched.
-
-Because an agent is only a composition of blocks, one agent can be a tool of another. The parent sees an ordinary tool, the child runs in its own fresh context, and its spending is charged to the parent's budget. Agents nested this way form a tree, which can be printed, limited and observed as a whole.
-
-The interfaces are not tied to a language, a model provider or a runtime. This repository expresses them in Python and implements them as a Python package, which also serves as a working example of the architecture.
+The article explains the ideas with simplified code. This package is the fuller version of the same architecture: the same blocks under the same names, with streaming, cancellation, persistence and a richer event system added. The differences are listed in [From the article to the package](#from-the-article-to-the-package).
 
 Status: alpha. The interfaces may still change.
 
 Documentation: https://frycz.github.io/modular-agents/
 
-## The building blocks
-
-Each building block is a small interface, most of them with one to three methods. The interfaces below are abridged: lifecycle methods (`start()` and `aclose()`) and some optional parts are left out. The full definitions are in [`src/modular_agents/interfaces/`](src/modular_agents/interfaces).
-
-### Messages
-
-The data that flows between the blocks. A conversation is a list of messages, and each message is a list of content blocks: text, a tool call requested by the model, or the result of a tool call.
-
-```python
-class Message(TypedDict):
-    role: Literal["user", "assistant"]
-    content: list[ContentBlock]  # text, tool_call, tool_result, image, thinking, ...
-```
-
-### Model
-
-Takes a prompt and returns a response with text, tool calls or both.
-
-```python
-class Model(ABC):
-    async def complete(self, prompt: Prompt, signal: AbortSignal) -> ModelResponse: ...
-    def stream(self, prompt: Prompt, signal: AbortSignal) -> AsyncIterator[ModelEvent]: ...
-
-
-@dataclass
-class Prompt:
-    system: str
-    messages: list[Message]
-    tools: list[ToolDefinition]
-
-
-@dataclass
-class ModelResponse:
-    content: list[ContentBlock]
-    stop_reason: StopReason  # "end_turn", "tool_use", "max_tokens", ...
-    usage: Usage  # tokens, cost and time of this call
-```
-
-Ready blocks: `AnthropicModel` talks to Claude. `PlaybookModel` is a fake model that follows a written script, for tests and offline runs.
-
-### Tools
-
-What an agent can do beyond producing text. A tool has a definition, which the model sees, and an `execute()` method, which runs the call. A tool set is what the agent offers to the model.
-
-```python
-class Tool(ABC):
-    readonly: bool = False  # only looks, never changes anything
-    concurrent: bool = False  # may run at the same time as other calls of the same turn
-
-    @property
-    def definition(self) -> ToolDefinition: ...  # name, description, input_schema
-    async def execute(self, input: dict, ctx: ToolContext | None = None) -> ToolOutput: ...
-
-
-class ToolSet(ABC):
-    def definitions(self) -> list[ToolDefinition]: ...
-    def get(self, name: str) -> Tool | None: ...
-```
-
-Ready blocks: `StaticToolSet` holds a fixed list of tools. `CombinedToolSet` joins several tool sets and single tools into one.
-
-### Loop
-
-Calls the model, runs the tool calls it asks for, adds the results to the conversation and repeats until the model answers or something stops it.
-
-```python
-class Loop(ABC):
-    async def run(self, state: RunState, ctx: RunContext) -> RunOutcome: ...
-```
-
-`RunState` is the conversation of one run as plain, serializable data. `RunContext` carries the other blocks the loop works with: the model, the budget, the tools, the context policy, the event bus and the run store.
-
-Ready block: `StandardLoop` streams every model call and runs concurrent tools in parallel.
-
-### Budget
-
-The stop condition: how many steps, tokens, dollars and milliseconds a run may use.
-
-```python
-class Budget(ABC):
-    def remaining(self) -> BudgetState: ...
-    def charge(self, usage: Usage) -> None: ...  # also charged to all ancestors
-    def child(self, limit: BudgetLimit) -> Budget: ...  # capped by what the parent has left
-```
-
-Ready block: `TreeBudget`. A sub-agent gets a child of its parent's budget, so a limit on the top agent covers the whole tree.
-
-### Events
-
-Every step of the loop is reported as an event. Some events, such as a tool call, can also be intercepted: allowed, denied or changed before they take effect.
-
-```python
-class EventBus(ABC):
-    def emit(self, e: LoopEvent) -> None: ...  # observation: logging, tracing, UI
-    async def intercept(self, e: InterceptableEvent) -> Decision: ...  # "allow", Deny(reason) or Modify(value)
-```
-
-Ready blocks: `TranscriptBus` prints the run as a tree. `GuardBus` wraps another bus and adds rules such as `forbid()` and `clamp()`.
-
-### Context policy
-
-Decides what the model sees on each call, for example by truncating old tool results or adding live status, without changing the conversation itself.
-
-```python
-class ContextPolicy(ABC):
-    async def prepare(self, state: RunState, prompt: Prompt, model: Model) -> Prompt: ...
-```
-
-### Run store
-
-Saves the conversation after each step, so a run can be inspected or resumed.
-
-```python
-class RunStore(ABC):
-    async def save(self, state: RunState) -> None: ...
-    async def load(self, id: str) -> RunState | None: ...
-```
-
-### Harness
-
-Everything around the model in one object. Only the loop and the budget are required, so an agent always has a stop condition.
-
-```python
-@dataclass
-class Harness:
-    loop: Loop
-    budget: Budget
-    tools: ToolSet | None = None  # none: the model can only answer in text
-    policy: ContextPolicy | None = None  # none: the model sees the conversation as it is
-    events: EventBus | None = None  # none: nothing observed, every tool call allowed
-    store: RunStore | None = None  # none: nothing saved
-```
-
-### Agent
-
-A model plus a harness, owning one conversation. Each `run(task)` adds the task to the conversation and runs the loop until it stops.
-
-```python
-class Agent(ABC):
-    async def run(self, task: str, signal: AbortSignal) -> RunOutcome: ...  # reason, final message, state
-```
-
-Ready blocks: `ComposedAgent` is built from a model and a harness. `Blueprint` describes an agent once, so it can run on its own or serve as another agent's tool.
-
 ## Install
 
-The Python implementation requires Python 3.12 or newer.
+The package requires Python 3.12 or newer and depends only on `httpx`.
 
 ```sh
 pip install modular-agents
@@ -172,207 +24,92 @@ Until the first release, the package is installed from GitHub:
 pip install git+https://github.com/frycz/modular-agents
 ```
 
-The package depends only on `httpx`.
+## A first agent
 
-## Composing an agent
-
-The steps below compose a research agent that searches notes. Then they add a writer agent that uses the research agent as a tool.
-
-### 1. A tool
-
-The tool is the only block written by hand. It implements the `Tool` interface:
-
-```python
-from modular_agents.composites.tools.tool_helpers import text_output
-from modular_agents.interfaces.tools import Tool
-
-
-class SearchNotes(Tool):
-    readonly = concurrent = True  # only reads, so it may run in parallel with other tool calls
-
-    def __init__(self, notes: list[str]):
-        self.notes = notes
-
-    @property
-    def definition(self):
-        return {
-            "name": "search_notes",
-            "description": "Find notes that mention a word.",
-            "input_schema": {
-                "type": "object",
-                "properties": {"word": {"type": "string"}, "limit": {"type": "integer"}},
-                "required": ["word"],
-            },
-        }
-
-    async def execute(self, input, ctx=None):
-        found = [n for n in self.notes if input["word"].lower() in n.lower()][: input.get("limit", 3)]
-        return text_output(text=" ".join(found) or "no notes found")
-
-
-NOTES = [
-    "The budget limits steps, tokens, cost and time.",
-    "A run stops when the model answers or the budget runs out.",
-    "A sub-agent's spending is charged to its parent's budget.",
-    "Tool calls can be denied or changed by the event bus.",
-]
-```
-
-### 2. A harness
-
-The harness puts the ready blocks around the tool. Here the agent may take at most 5 steps, its tool calls are printed, and a guard keeps the `limit` of every search at 2 or less by changing any call that asks for more:
-
-```python
-from modular_agents.composites.budget.tree_budget import TreeBudget
-from modular_agents.composites.events.guard_bus import GuardBus, clamp
-from modular_agents.composites.events.transcript_bus import TranscriptBus
-from modular_agents.composites.loop.loop import StandardLoop
-from modular_agents.composites.tools.static_toolset import StaticToolSet
-from modular_agents.interfaces.harness import Harness
-
-research_harness = Harness(
-    loop=StandardLoop(),
-    budget=TreeBudget(limit={"steps": 5}),
-    tools=StaticToolSet(tools=[SearchNotes(notes=NOTES)]),
-    events=GuardBus(TranscriptBus(label="research_agent"), clamp(tool="search_notes", field="limit", hi=2)),
-)
-```
-
-The first argument of `GuardBus` is the bus it wraps, the rest are its rules. `forbid(tool=..., reason=...)` denies a tool outright, and any plain function that takes a tool call and returns a decision can serve as a rule.
-
-### 3. An agent
-
-The agent is the model plus the harness, with a system prompt to start its conversation:
+The agent below has one tool and answers questions about the weather. It uses `PlaybookModel`, a fake model that follows a written script, so it runs offline and needs no API key.
 
 ```python
 import asyncio
 
 from modular_agents.composites.agent.composed_agent import ComposedAgent
+from modular_agents.composites.budget.tree_budget import TreeBudget
+from modular_agents.composites.events.transcript_bus import TranscriptBus
 from modular_agents.composites.helpers import message_text
-from modular_agents.composites.model.anthropic_model import AnthropicModel
+from modular_agents.composites.loop.loop import StandardLoop
+from modular_agents.composites.model.playbook_model import PlaybookModel, call, say
+from modular_agents.composites.tools.static_toolset import StaticToolSet
+from modular_agents.composites.tools.tool_helpers import text_output
+from modular_agents.interfaces.harness import Harness
 from modular_agents.interfaces.state import InitialState
+from modular_agents.interfaces.tools import Tool
 
-research_agent = ComposedAgent(
-    model=AnthropicModel(ref="claude-haiku-5-5"),  # the API key is read from ANTHROPIC_API_KEY
-    harness=research_harness,
-    initial_state=InitialState(system="Search the notes and report what they say about the topic."),
-)
+FORECASTS = {"oslo": "snow, -3°C", "lisbon": "sunny, 19°C"}
 
 
-async def main():
-    async with research_agent:  # starts and closes the model's HTTP client and the tools
-        outcome = await research_agent.run("What do the notes say about the budget?")
-        print(message_text(outcome.final))
-        outcome = await research_agent.run("And about sub-agents?")  # the same conversation continues
-        print(message_text(outcome.final))
+class GetForecast(Tool):
+    readonly = concurrent = True  # only reads, so several calls may run in parallel
+
+    @property
+    def definition(self):
+        return {
+            "name": "get_forecast",
+            "description": "Get today's weather forecast for a city.",
+            "input_schema": {
+                "type": "object",
+                "properties": {"city": {"type": "string"}},
+                "required": ["city"],
+            },
+        }
+
+    async def execute(self, input, ctx=None):
+        forecast = FORECASTS.get(input["city"].lower())
+        if forecast is None:
+            return text_output(text=f"no forecast for {input['city']}", is_error=True)
+        return text_output(text=forecast)
 
 
-asyncio.run(main())
-```
+model = PlaybookModel(ref="playbook:weather", playbooks={
+    "weather": [
+        [call("get_forecast", city="Oslo"), call("get_forecast", city="Lisbon")],
+        say(lambda results: f"Oslo: {results[0]}. Lisbon: {results[1]}."),
+    ],
+})
 
-`run()` returns a `RunOutcome` with the reason the run stopped (`end_turn`, `budget_exhausted`, `cancelled` and so on), the final message and the whole conversation.
-
-Replacing a block is a change to one argument. A different model, another tool set, a stricter budget or a context policy each leave the rest of the agent as it is.
-
-### 4. An agent as a tool
-
-A `Blueprint` holds the same parts as the agent above, plus a name and a description. `as_tool()` turns it into a tool for another agent, and every call to that tool runs the agent in a fresh conversation, charged to the caller's budget. The writer agent has one tool, the research agent:
-
-```python
-from modular_agents.composites.agent.blueprint import Blueprint
-
-research_agent = Blueprint(
-    name="research_agent",
-    description="searches the notes and reports what they say.",
-    model=AnthropicModel(ref="claude-haiku-5-5"),
-    harness=research_harness,
-    initial=InitialState(system="Search the notes and report what they say about the topic."),
-)
-writer_agent = Blueprint(
-    name="writer_agent",
-    description="writes short summaries.",
-    model=AnthropicModel(ref="claude-sonnet-5-5"),
+agent = ComposedAgent(
+    model=model,
     harness=Harness(
         loop=StandardLoop(),
-        budget=TreeBudget(limit={"steps": 10}),
-        tools=StaticToolSet(tools=[research_agent.as_tool()]),
-        events=TranscriptBus(label="writer_agent"),
+        budget=TreeBudget(limit={"steps": 5}),
+        tools=StaticToolSet(tools=[GetForecast()]),
+        events=TranscriptBus(label="weather_agent"),
     ),
-    initial=InitialState(system="Write short summaries. Ask the research agent for the facts."),
+    initial_state=InitialState(system="Answer questions about the weather. Use get_forecast."),
 )
-
-print(writer_agent.tree())
 
 
 async def main():
-    session = TreeBudget(limit={"tokens": 200_000})  # every model call in the whole tree is charged here
-    async with writer_agent.agent(session_budget=session) as agent:
-        outcome = await agent.run("Write a one-line summary of how the budget works.")
+    async with agent:
+        outcome = await agent.run("What is the weather in Oslo and Lisbon?")
+    print(outcome.reason)
     print(message_text(outcome.final))
-    print(session.spent)
 
 
 asyncio.run(main())
 ```
 
-The two agents use different models: a smaller one does the searching, a stronger one writes.
-
-`tree()` prints the composition:
-
-```text
-writer_agent [claude-sonnet-5-5]: writes short summaries.
-  harness: StandardLoop, budget steps=10, TranscriptBus
-  └─ research_agent [claude-haiku-5-5]: searches the notes and reports what they say.
-       harness: StandardLoop, budget steps=5, GuardBus(TranscriptBus)
-       tools: search_notes
-```
-
-The transcript shows the nested run, including the guard at work:
-
-```text
-[writer_agent] → research_agent(task='Find what the notes say about the budget.')
-    [research_agent] → search_notes(word='budget', limit=10)
-    [research_agent] ⚑ guard: search_notes limit=10 is out of range, changed to 2
-    [research_agent] ← search_notes: The budget limits steps, tokens, cost and time. A run stops when the mod…
-    [research_agent] ■ done (end_turn)
-[writer_agent] ← research_agent: The budget limits steps, tokens, cost and time. A run stops when the model a…
-[writer_agent] ■ done (end_turn)
-```
-
-### 5. Running offline
-
-`PlaybookModel` replaces a real model with a script, chosen by a keyword in the task. Each turn either calls tools (a list of calls runs in parallel) or answers, and an answer can be built from the tool results so far. This makes agents testable without an API key:
+To run the same agent on Claude, replace the model. The API key is read from `ANTHROPIC_API_KEY`.
 
 ```python
-from modular_agents.composites.model.playbook_model import PlaybookModel, call, say
+from modular_agents.composites.model.anthropic_model import AnthropicModel
 
-research_model = PlaybookModel(ref="playbook:research", playbooks={
-    "budget": [
-        call("search_notes", word="budget", limit=10),
-        say(lambda results: results[-1]),
-    ],
-})
-writer_model = PlaybookModel(ref="playbook:writer", playbooks={
-    "summary": [
-        call("research_agent", task="Find what the notes say about the budget."),
-        say(lambda results: f"Summary: {results[-1]}"),
-    ],
-})
+model = AnthropicModel(ref="claude-haiku-5-5")
 ```
 
-With `research_model` and `writer_model` passed as the `model` of the two blueprints above, the same run works with no network access.
+[Getting started](https://frycz.github.io/modular-agents/getting-started/) walks through this example step by step.
 
-### Defaults
+## Running the examples
 
-A model is the only required part of an agent. Without a harness, `ComposedAgent` uses the standard loop, a limit of 25 steps per run and no tools:
-
-```python
-chat_agent = ComposedAgent(model=AnthropicModel(ref="claude-sonnet-5-5"))
-```
-
-## Examples
-
-The [`examples/`](examples) directory has complete agents. They are not part of the installed package and run from a clone of the repository:
+The examples are not part of the installed package. They run from a clone of the repository:
 
 ```sh
 git clone https://github.com/frycz/modular-agents
@@ -380,38 +117,42 @@ cd modular-agents
 uv sync
 ```
 
-### Toy agents
+Examples that run on Claude read `ANTHROPIC_API_KEY` from the environment. The commands below pass it from a `.env` file with `uv run --env-file .env`.
 
-The toy agents show that tools do not have to be files, shells or web services: an agent can just as well operate machines. Each toy operates simulated devices, plain Python objects that hold some state, such as an espresso machine with a boiler temperature or a thermostat with a target temperature. A device class marks its methods with `@action`, and each marked method becomes a tool: its docstring is the description and its parameters are the input schema. Every device also gets a read-only `status` tool. The `Device` class and `DeviceToolSet` live in `src/modular_agents/composites/devices/`.
+### The home assistant from the article
 
-```python
-from modular_agents.composites.devices.device import Device, action
+The home assistant of section 9 of the article, built from the blocks of this package: lights, music, temperature and forecast tools, a DJ sub-agent that picks songs, and a guard rule for quiet hours. It runs one day of requests.
 
-
-class CoffeeMachine(Device):
-    name = "coffee"
-    description = "the kitchen espresso machine"
-
-    def __init__(self):
-        self.boiler_c = 20
-
-    @action
-    def heat(self, celsius: int) -> str:
-        """Heat the boiler to a temperature in °C."""
-        self.boiler_c = celsius
-        return f"boiler at {celsius}°C"
+```sh
+uv run python docs/examples/home_assistant.py
+uv run --env-file .env python docs/examples/home_assistant_claude.py
 ```
 
-Because the state lives in the device and not in any agent's conversation, several agents can operate the same devices and see each other's changes.
+The first command runs offline on scripted models, the second on Claude Haiku 5.5. The [home assistant tutorial](https://frycz.github.io/modular-agents/tutorials/home-assistant/) explains the code.
 
-The toy agents form a tree: a barista agent runs a coffee machine, a smart home agent uses the barista agent as a tool, a power plant agent calls in an inspector agent, and a city agent uses two smart home agents and the power plant agent. They run offline with playbook models:
+### A research team
+
+A writer agent that uses a research agent as a tool. The two agents use different models, and a guard changes tool calls that ask for too much.
+
+```sh
+uv run python docs/examples/research_team.py
+uv run --env-file .env python docs/examples/research_team_claude.py
+```
+
+The [research team tutorial](https://frycz.github.io/modular-agents/tutorials/research-team/) explains the code.
+
+### Toy agents
+
+Agents that operate simulated devices instead of files or web services. They form a tree: a barista agent runs a coffee machine, a smart home agent uses the barista agent as a tool, a power plant agent calls in an inspector agent, and a city agent uses two smart home agents and the power plant agent.
 
 ```sh
 uv run python -m examples.toys coffee
+uv run python -m examples.toys home
+uv run python -m examples.toys plant
 uv run python -m examples.toys city
 ```
 
-With `--real` they all share one Claude model, read from `ANTHROPIC_MODEL` and `ANTHROPIC_API_KEY`, for example from `.env`:
+Each run prints the composition tree, the transcript and what the whole tree spent. These commands run offline. With `--real`, every agent in the tree shares one Claude model, named in `ANTHROPIC_MODEL`:
 
 ```sh
 uv run --env-file .env python -m examples.toys home --real
@@ -419,7 +160,7 @@ uv run --env-file .env python -m examples.toys home --real
 
 ### Demo agent
 
-The demo agent runs shell commands, reads and writes files, and can hand tasks to sub-agents. It brings its own tools, context policy, run store and event bus, and saves every run to `.runs/<id>.json`:
+An agent that runs shell commands, reads and writes files, and can hand tasks to sub-agents. It brings its own tools, context policy, run store and event bus, and saves every run to `.runs/<id>.json`. It runs on Claude only and reads `ANTHROPIC_MODEL` and `ANTHROPIC_API_KEY`.
 
 ```sh
 uv run --env-file .env python -m examples.demo "<task>" [effort]
@@ -427,7 +168,49 @@ uv run --env-file .env python -m examples.demo "<task>" [effort]
 
 ### Simple agent
 
-`examples/simple_agent/` is an agent with only a model, everything else left to its default, as a builder function.
+`examples/simple_agent/` is an agent with only a model, with everything else left to its default.
+
+### One example per building block
+
+`docs/examples/` also has one short file for each building block, such as `budget.py`, `events.py` and `context_policy.py`. Each of them runs offline in the same way:
+
+```sh
+uv run python docs/examples/budget.py
+```
+
+More about the examples: [Examples](https://frycz.github.io/modular-agents/examples/).
+
+## The building blocks
+
+Each block is a small interface in [`src/modular_agents/interfaces/`](src/modular_agents/interfaces), most of them with one to three methods. The ready implementations are in [`src/modular_agents/composites/`](src/modular_agents/composites).
+
+- [Messages](https://frycz.github.io/modular-agents/concepts/messages/): the data that flows between the blocks: messages, prompts and responses.
+- [Model](https://frycz.github.io/modular-agents/concepts/model/): turns a prompt into a response. Ready blocks: `AnthropicModel`, `PlaybookModel`.
+- [Tools](https://frycz.github.io/modular-agents/concepts/tools/): what an agent can do beyond producing text. Ready blocks: `StaticToolSet`, `CombinedToolSet`.
+- [State and run store](https://frycz.github.io/modular-agents/concepts/state/): the conversation of a run as plain data, and where it is saved.
+- [Context policy](https://frycz.github.io/modular-agents/concepts/context-policy/): decides what the model sees on each call.
+- [Loop](https://frycz.github.io/modular-agents/concepts/loop/): advances a run one model call at a time until a stop condition. Ready block: `StandardLoop`.
+- [Budget](https://frycz.github.io/modular-agents/concepts/budget/): the stop condition in steps, tokens, cost and time, shared down a tree of agents. Ready block: `TreeBudget`.
+- [Events](https://frycz.github.io/modular-agents/concepts/events/): every step of the loop reported as an event, and tasks, tool calls and results intercepted before they take effect. Ready blocks: `TranscriptBus`, `GuardBus`.
+- [Harness](https://frycz.github.io/modular-agents/concepts/harness/): all of the above, except the model, in one object.
+- [Agent](https://frycz.github.io/modular-agents/concepts/agent/): a model plus a harness, owning one conversation. Ready block: `ComposedAgent`.
+- [Composition](https://frycz.github.io/modular-agents/concepts/composition/): agents used as tools of other agents. Ready block: `Blueprint`.
+
+## From the article to the package
+
+The article keeps its code short, so its snippets do not run against this package unchanged. The blocks and their roles are the same. These are the differences:
+
+- Data: the article uses dataclasses, such as `Text("hi")`. The package uses dictionaries with a `type` key, such as `{"type": "text", "text": "hi"}`, and adds image, document and provider-specific blocks.
+- Names: `Response` is `ModelResponse`. `Outcome` is `RunOutcome`, which holds the final message and the state instead of an answer string. `Usage.cost` and `Usage.seconds` are `cost_usd` and `elapsed_ms`.
+- Cancellation: `Model.complete()`, `Transport.send()`, `Endpoint.complete()` and `Agent.run()` take an `AbortSignal`.
+- Streaming: `StandardLoop` calls `Model.stream()` and passes the pieces of the response to the event bus.
+- Tools: `execute(input, ctx)` takes an optional `ToolContext`. A harness holds a `ToolSet` instead of a list of tools. Tools marked `concurrent` run in parallel.
+- Loop: `Loop.run(state, ctx)` takes a `RunContext` instead of the harness, so a loop does not depend on the harness.
+- Budget: `remaining()` replaces `exhausted()`. One budget limits steps, tokens, cost and time, and a sub-agent's spending is also charged to its parent.
+- Events: `emit()` is synchronous and takes typed events. `intercept()` takes an event instead of a tool call, returns `"allow"`, `Deny` or `Modify`, and also covers tasks, tool results, the end of a turn and compaction.
+- Context policy: `prepare(state, prompt, model)` also gets the model, and a policy can compact the conversation.
+- Agent: `ComposedAgent(model, harness, initial_state)` takes the system prompt inside `InitialState`. `Blueprint.as_tool()` replaces the article's `AgentTool(name, description, new_agent)`.
+- Added blocks: `RunStore` saves runs, `Inbox` takes messages that arrive during a run, `Scheduler` limits and retries calls to an endpoint, and `Resource` starts and closes blocks that hold connections.
 
 ## Project layout
 
@@ -436,6 +219,8 @@ uv run --env-file .env python -m examples.demo "<task>" [effort]
 `src/modular_agents/composites/`: the ready building blocks that implement those interfaces.
 
 `examples/`: agents composed from those blocks.
+
+`docs/`: the documentation site, with its code examples in `docs/examples/`.
 
 `tests/`: tests that use scripted models and make no API calls. `tests/test_boundaries.py` checks that the package never depends on the examples.
 
