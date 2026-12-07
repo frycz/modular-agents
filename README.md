@@ -1,6 +1,6 @@
 # modular-agents
 
-A Python implementation of the architecture described in the article [Modular Agent Architecture](https://frycz.github.io/blog/modular-agent/): an LLM agent built from a model, a harness and tools, each a separate building block behind its own small interface.
+A Python implementation of the architecture described in the article [Modular Agents Architecture](https://frycz.github.io/blog/modular-agents-architecture/): an LLM agent built from a model, a harness and tools, each a separate building block behind its own small interface.
 
 A new agent is made by replacing, adding or removing blocks. Swapping a hosted model for a local one, giving an agent a new tool or putting a permission check in front of its tools is each a change to one block, with the rest of the agent untouched. One agent can also be a tool of another, so agents compose into trees.
 
