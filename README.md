@@ -18,12 +18,6 @@ The package requires Python 3.12 or newer and depends only on `httpx`.
 pip install modular-agents
 ```
 
-Until the first release, the package is installed from GitHub:
-
-```sh
-pip install git+https://github.com/frycz/modular-agents
-```
-
 ## A first agent
 
 The agent below has one tool and answers questions about the weather. It uses `PlaybookModel`, a fake model that follows a written script, so it runs offline and needs no API key.
@@ -182,7 +176,7 @@ More about the examples: [Examples](https://frycz.github.io/modular-agents/examp
 
 ## The building blocks
 
-Each block is a small interface in [`src/modular_agents/interfaces/`](src/modular_agents/interfaces), most of them with one to three methods. The ready implementations are in [`src/modular_agents/composites/`](src/modular_agents/composites).
+Each block is a small interface in [`src/modular_agents/interfaces/`](https://github.com/frycz/modular-agents/tree/main/src/modular_agents/interfaces), most of them with one to three methods. The ready implementations are in [`src/modular_agents/composites/`](https://github.com/frycz/modular-agents/tree/main/src/modular_agents/composites).
 
 - [Messages](https://frycz.github.io/modular-agents/concepts/messages/): the data that flows between the blocks: messages, prompts and responses.
 - [Model](https://frycz.github.io/modular-agents/concepts/model/): turns a prompt into a response. Ready blocks: `AnthropicModel`, `PlaybookModel`.
@@ -240,4 +234,4 @@ uv run mkdocs serve
 
 ## License
 
-MIT, see [LICENSE](LICENSE).
+MIT, see [LICENSE](https://github.com/frycz/modular-agents/blob/main/LICENSE).

@@ -1,6 +1,6 @@
 [project]
 name = "modular-agents"
-version = "0.1.0"
+version = "0.1.1"
 description = "Build AI agents from small, swappable parts: a model, tools, a loop, a budget, events and a context policy, composed into agents that can use other agents as tools."
 readme = "README.md"
 license = "MIT"
