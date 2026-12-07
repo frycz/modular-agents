@@ -10,6 +10,23 @@ Status: alpha. The interfaces may still change.
 
 Documentation: https://frycz.github.io/modular-agents/
 
+## Contents
+
+- [Install](#install)
+- [A first agent](#a-first-agent)
+- [Running the examples](#running-the-examples)
+  - [The home assistant from the article](#the-home-assistant-from-the-article)
+  - [A research team](#a-research-team)
+  - [Toy agents](#toy-agents)
+  - [Demo agent](#demo-agent)
+  - [Simple agent](#simple-agent)
+  - [One example per building block](#one-example-per-building-block)
+- [The building blocks](#the-building-blocks)
+- [From the article to the package](#from-the-article-to-the-package)
+- [Project layout](#project-layout)
+- [Development](#development)
+- [License](#license)
+
 ## Install
 
 The package requires Python 3.12 or newer and depends only on `httpx`.
