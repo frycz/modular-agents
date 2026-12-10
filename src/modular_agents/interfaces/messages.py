@@ -36,6 +36,7 @@ class ToolCallBlock(TypedDict):
     id: str
     name: str
     input: Any
+    input_error: NotRequired[str]  # the input the model wrote could not be parsed; input is then {} and the tool is not run
     ext: NotRequired[Ext]
 
 

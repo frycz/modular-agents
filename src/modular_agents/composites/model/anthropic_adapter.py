@@ -24,6 +24,8 @@ class AnthropicAdapter(ProtocolAdapter):
             wire["tools"] = [self._encode_tool(t) for t in req.tools]
         if "effort" in req.params:
             wire["output_config"] = {"effort": req.params["effort"]}
+        if "temperature" in req.params:
+            wire["temperature"] = req.params["temperature"]
         return wire
 
     def _encode_system(self, system: System) -> str | list[dict]:
@@ -63,7 +65,10 @@ class AnthropicAdapter(ProtocolAdapter):
                 case "text":
                     content.append({"type": "text", "text": b["text"]})
                 case "tool_use":
-                    content.append({"type": "tool_call", "id": b["id"], "name": b["name"], "input": b["input"]})
+                    call = {"type": "tool_call", "id": b["id"], "name": b["name"], "input": b["input"]}
+                    if "input_error" in b:
+                        call["input_error"] = b["input_error"]
+                    content.append(call)
                 case "thinking" | "redacted_thinking":
                     content.append({"type": "thinking", "text": b.get("thinking", ""), "ext": {PROTOCOL: b}})
                 case _:  # server tool calls and their results: no common form, kept for this protocol only
@@ -106,10 +111,24 @@ class AnthropicAdapter(ProtocolAdapter):
                 case "content_block_stop":
                     b = msg["content"][c["index"]]
                     if "json" in b:
-                        b["input"] = json.loads(b.pop("json") or "{}")
+                        b["input"] = self._parse_input(b)
                 case "message_delta":
                     msg["stop_reason"] = c["delta"]["stop_reason"]
                     msg["usage"].update(c["usage"])
                 case "error":
                     raise RuntimeError(c["error"])
         yield {"type": "response_complete", "response": self.decode(msg)}
+
+    @staticmethod
+    def _parse_input(b: dict) -> dict:
+        """The streamed input of a tool call. Input that is not valid JSON, e.g. cut off by max_tokens, becomes {} with the
+        error noted, so the call goes back to the model as a tool error instead of ending the run. The API wants an object
+        when the call is sent back, so {} is what is sent."""
+        raw = b.pop("json") or "{}"
+        try:
+            return json.loads(raw)
+        except json.JSONDecodeError as e:
+            if b["type"] != "tool_use":  # a server tool's block is sent back as is, so a marker in it would be rejected
+                raise
+            b["input_error"] = f"{e}; the input began: {raw[:200]!r}"
+            return {}

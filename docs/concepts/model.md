@@ -164,7 +164,7 @@ An endpoint is one reachable model service. `AdapterEndpoint` joins a protocol a
 --8<-- "docs/examples/model_anthropic.py:shortcut"
 ```
 
-`AnthropicModel` has no prices, so it reports a cost of 0. An `EndpointModel` built on an endpoint with prices, as above, reports the real cost of every call, and a [budget](budget.md) can then limit spending in dollars.
+`AnthropicModel` knows the list prices of the Claude models in its `PRICES` table, so it reports the cost of every call, and a [budget](budget.md) can limit spending in dollars. A model missing from the table costs 0: for it, or for other prices, build an `EndpointModel` on an endpoint with prices, as above. Of the `params`, `max_tokens`, `effort` and `temperature` are sent to the API.
 
 ## Ready blocks
 

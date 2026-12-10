@@ -439,3 +439,56 @@ def test_anthropic_adapter_ext_images_and_cache_usage():
     assert res.content[0] == {"type": "opaque", "ext": {"anthropic": {"type": "server_tool_use", "id": "s", "name": "web_search", "input": {}}}}
     assert (res.usage["cache_read_tokens"], res.usage["cache_write_tokens"]) == (100, 0)
     assert adapter.encode(ModelRequest("m", "", [{"role": "assistant", "content": res.content}], []), Capabilities())["messages"][0]["content"][0]["type"] == "server_tool_use"
+
+
+def test_tool_use_without_a_tool_call_is_reported_to_model():
+    # The model can write a tool call as text and still stop with tool_use: the loop must not send an empty user message.
+    written = ModelResponse([{"type": "text", "text": "<submit_answer>2.62</submit_answer>"}], "tool_use", dict(USAGE))
+    model, agent = bare_agent(lambda req: written if len(req.messages) == 1 else text("done"))
+    outcome = asyncio.run(agent.run("q"))
+    assert message_text(outcome.final) == "done"
+    feedback = model.requests[1].messages[-1]
+    assert feedback["role"] == "user" and "written as text" in feedback["content"][0]["text"]
+
+
+def test_tool_input_that_is_not_json_goes_back_to_the_model():
+    async def chunks():
+        for c in [
+            {"type": "message_start", "message": {"usage": {"input_tokens": 3, "output_tokens": 0}}},
+            {"type": "content_block_start", "index": 0, "content_block": {"type": "tool_use", "id": "b", "name": "bash", "input": {}}},
+            {"type": "content_block_delta", "index": 0, "delta": {"type": "input_json_delta", "partial_json": '{"command": "ls'}},
+            {"type": "content_block_stop", "index": 0},
+            {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 7}},
+        ]:
+            yield c
+
+    async def collect():
+        return [e async for e in AnthropicAdapter().decode_stream(chunks())]
+
+    broken = asyncio.run(collect())[-1]["response"]
+    call = broken.content[0]
+    assert call["input"] == {} and "the input began: '{\"command\": \"ls'" in call["input_error"]
+    wire = AnthropicAdapter().encode(ModelRequest("m", "sys", [{"role": "assistant", "content": [call]}], []), Capabilities())
+    assert wire["messages"][0]["content"][0] == {"type": "tool_use", "id": "b", "name": "bash", "input": {}}
+
+    log = []
+    model, agent = bare_agent(lambda req: broken if len(req.messages) == 1 else text("done"), tools=[SlowTool("bash", log, False)])
+    assert message_text(asyncio.run(agent.run("q")).final) == "done"
+    assert log == []  # the tool did not run
+    assert "was not valid JSON" in last_results(model.requests[1])[0]
+
+
+def test_temperature_is_sent_only_when_given():
+    def wire(params):
+        return AnthropicAdapter().encode(ModelRequest("m", "sys", [], [], params), Capabilities())
+    assert wire({"temperature": 0})["temperature"] == 0
+    assert "temperature" not in wire({})
+
+
+def test_anthropic_model_knows_list_prices():
+    from modular_agents.composites.model.anthropic_model import AnthropicModel
+
+    usage = {"input_tokens": 1_000_000, "output_tokens": 1_000_000, "cache_read_tokens": 1_000_000, "cache_write_tokens": 1_000_000}
+    assert AnthropicModel("claude-haiku-4-5", api_key="k").endpoint.cost(usage) == pytest.approx(1.0 + 5.0 + 0.1 + 1.25)
+    assert AnthropicModel("claude-opus-5-5", api_key="k").endpoint.cost({**usage, "cache_write_tokens": 0}) == pytest.approx(4.0 + 20.0 + 0.2)
+    assert AnthropicModel("not-a-model", api_key="k").endpoint.cost(usage) == 0

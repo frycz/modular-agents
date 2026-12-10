@@ -13,6 +13,8 @@ from modular_agents.interfaces.model import ModelResponse, Prompt
 from modular_agents.interfaces.state import RunState
 from modular_agents.interfaces.tools import ToolContext, ToolOutput
 
+NO_TOOL_CALL = ("Your last message ended as a tool call, but no tool call arrived: it was written as text. "
+                "Call the tool again with the tool calling interface, not as text.")
 
 class StandardLoop(Loop):
     async def run(self, state: RunState, ctx: RunContext) -> RunOutcome:
@@ -68,6 +70,9 @@ class StandardLoop(Loop):
             return RunOutcome(res.stop_reason, self._final_message(state), state)
 
         calls = [b for b in res.content if b["type"] == "tool_call"]
+        if not calls:  # tool_use without a tool call, e.g. the model wrote the call as text: tell it, an empty message is rejected
+            append_user(state.messages, [{"type": "text", "text": NO_TOOL_CALL}])
+            return None
         tool_ctx = ToolContext(ctx.signal, ctx.budget, state.id, state, ctx.events, ctx.inbox)
         results = await self._call_tools(calls, tool_ctx, ctx)
         # All results of one turn go back in a single user message.
@@ -109,6 +114,9 @@ class StandardLoop(Loop):
         decision = await self._intercept(ctx, event)
         if tool is None:
             output = ToolOutput([{"type": "text", "text": f"unknown tool: {name}"}], True)
+        elif error := call.get("input_error"):
+            text = f"the input of {name} was not valid JSON, so it was not run ({error}). Call the tool again with valid JSON."
+            output = ToolOutput([{"type": "text", "text": text}], True)
         elif isinstance(decision, Deny):
             output = ToolOutput([{"type": "text", "text": _denied(f"the call to {name} was denied", decision)}], True)
         else:

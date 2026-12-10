@@ -84,7 +84,7 @@ python docs/examples/first_agent_claude.py
 The tool, the harness and the agent stay exactly as they are. The complete file is [`docs/examples/first_agent_claude.py`](https://github.com/frycz/modular-agents/blob/main/docs/examples/first_agent_claude.py).
 
 !!! note "Cost tracking"
-    `AnthropicModel` does not know the prices of the models, so the cost it reports is 0 and a budget limit on `cost_usd` never stops it. To track cost, build the model from an endpoint with prices, as shown on the [Model](concepts/model.md#behind-the-interface) page, or limit tokens instead.
+    `AnthropicModel` knows the list prices of the Claude models, so it reports the cost of every call and a budget can limit `cost_usd`. A model missing from its `PRICES` table costs 0, and a budget limit on `cost_usd` then never stops it. For such a model, build it from an endpoint with prices, as shown on the [Model](concepts/model.md#behind-the-interface) page, or limit tokens instead.
 
 ## Next steps
 
